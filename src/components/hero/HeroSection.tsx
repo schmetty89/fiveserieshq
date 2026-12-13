@@ -31,32 +31,60 @@ const GEN_BG_IMAGES: Record<Generation, string> = {
   G30: 'https://xgfvrlrbeymronphmpii.supabase.co/storage/v1/object/public/hero-images/F90%20LIVE%20BACKGROUND.png',
 }
 
-// License-plate hotspots overlaid on the live background, positioned in %
-// so they scale with the image regardless of viewport size
-const DEFAULT_PLATE_HOTSPOTS = [
-  { label: 'Forums',  href: '/forums',    left: 7,  top: 53,   width: 13,  height: 8 },
-  { label: 'Builds',  href: '/builds',    left: 37, top: 53,   width: 13,  height: 8 },
-  { label: 'Tech',    href: '/technical', left: 68, top: 51,   width: 13,  height: 8 },
-]
+// License-plate hotspots. Each plate is measured in the source image's own
+// pixels (x0, y0, x1, y1). The hotspot layer copies the images' object-cover
+// sizing (see PlateHotspotLayer), so boxes stay on the plates at any viewport
+// size instead of drifting as the background gets cropped.
+type PlateBox = [x0: number, y0: number, x1: number, y1: number]
+type ImageSize = { width: number; height: number }
 
-// Mobile plate wall hotspots — same for all gens, centered on pillar
-const MOBILE_PLATE_HOTSPOTS = [
-  { label: 'Forums', href: '/forums',    top: 27, height: 10 },
-  { label: 'Builds', href: '/builds',    top: 47, height: 10 },
-  { label: 'Tech',   href: '/technical', top: 66, height: 10 },
-]
+const PLATE_LINKS = [
+  { label: 'Forums', href: '/forums' },
+  { label: 'Builds', href: '/builds' },
+  { label: 'Tech',   href: '/technical' },
+] as const
 
-// Per-generation overrides where the live background's plate placement differs
-const GENERATION_PLATE_HOTSPOTS: Record<Generation, typeof DEFAULT_PLATE_HOTSPOTS> = {
-  E34: [
-    { label: 'Forums',  href: '/forums',    left: 8.5, top: 57.59, width: 4.875, height: 5.36 },
-    { label: 'Builds',  href: '/builds',    left: 35, top: 60.5, width: 6.5, height: 6 },
-    { label: 'Tech',    href: '/technical', left: 72, top: 62.5, width: 9.1,  height: 8 },
-  ],
-  E39: DEFAULT_PLATE_HOTSPOTS,
-  E60: DEFAULT_PLATE_HOTSPOTS,
-  F10: DEFAULT_PLATE_HOTSPOTS,
-  G30: DEFAULT_PLATE_HOTSPOTS,
+// All five live backgrounds are 1376 x 768
+const LIVE_BG_SIZE: ImageSize = { width: 1376, height: 768 }
+
+// Plate boxes per live background, in PLATE_LINKS order (Forums, Builds, Tech)
+const GENERATION_PLATES: Record<Generation, PlateBox[]> = {
+  E34: [[114, 421, 182, 442], [482, 436, 569, 459], [962, 450, 1086, 477]],
+  E39: [[111, 422, 175, 440], [490, 432, 575, 454], [972, 449, 1091, 475]],
+  E60: [[105, 418, 167, 437], [492, 430, 575, 452], [972, 447, 1090, 473]],
+  F10: [[111, 416, 173, 437], [496, 430, 577, 452], [975, 448, 1091, 475]],
+  G30: [[105, 420, 167, 438], [493, 431, 575, 454], [973, 449, 1091, 472]],
+}
+
+// Mobile plate wall (same image for every gen) is 472 x 839
+const PLATE_WALL_SIZE: ImageSize = { width: 472, height: 839 }
+const PLATE_WALL_PLATES: PlateBox[] = [[32, 214, 441, 320], [32, 375, 441, 480], [32, 540, 441, 644]]
+
+// Extra margin around each plate, in source pixels, so the glow frames the plate
+const PLATE_PAD = 3
+
+function plateStyle([x0, y0, x1, y1]: PlateBox, size: ImageSize, pad: number) {
+  const pct = (v: number, total: number) => `${(v / total) * 100}%`
+  return {
+    left:   pct(x0 - pad, size.width),
+    top:    pct(y0 - pad, size.height),
+    width:  pct(x1 - x0 + pad * 2, size.width),
+    height: pct(y1 - y0 + pad * 2, size.height),
+  }
+}
+
+// A box with the same size and position as an object-cover, object-center
+// image of `size` inside the parent. The parent must have container-type: size.
+function coverFrameStyle(size: ImageSize) {
+  const ratio = size.width / size.height
+  return {
+    position: 'absolute' as const,
+    left: '50%',
+    top: '50%',
+    width: `max(100cqw, calc(100cqh * ${ratio}))`,
+    height: `max(100cqh, calc(100cqw / ${ratio}))`,
+    transform: 'translate(-50%, -50%)',
+  }
 }
 
 export function HeroSection() {
@@ -138,53 +166,51 @@ export function HeroSection() {
         <div className="absolute inset-0 bg-gradient-to-b from-[#0a0a0a]/40 via-[#0a0a0a]/10 to-[#0a0a0a]/60" />
       </div>
 
-      {/* License-plate hotspots — only mounted while a gen is active */}
+      {/* License-plate hotspots — only mounted while a gen is active.
+          The outer layer is a size container; the inner frame matches the
+          object-cover image exactly, so % positions are % of the photo. */}
       {active && (
-        <div className="absolute inset-0 z-20 pointer-events-none">
-          {isMobile ? (
-            MOBILE_PLATE_HOTSPOTS.map(spot => {
-              const glowColor = GEN_COLORS[active].text
-              return (
-                <Link
-                  key={spot.label}
-                  href={spot.label === 'Forums' ? `/forums?gen=${active}` : spot.href}
-                  aria-label={spot.label}
-                  className="absolute pointer-events-auto rounded-md border-2 border-transparent transition-all duration-300"
-                  style={{
-                    left: '8%',
-                    width: '84%',
-                    top: `${spot.top}%`,
-                    height: `${spot.height}%`,
-                  }}
-                  onMouseEnter={e => {
-                    ;(e.currentTarget as HTMLElement).style.borderColor = glowColor
-                    ;(e.currentTarget as HTMLElement).style.boxShadow = `0 0 20px 6px ${glowColor}55`
-                  }}
-                  onMouseLeave={e => {
-                    ;(e.currentTarget as HTMLElement).style.borderColor = 'transparent'
-                    ;(e.currentTarget as HTMLElement).style.boxShadow = 'none'
-                  }}
-                />
-              )
-            })
-          ) : (
-            GENERATION_PLATE_HOTSPOTS[active].map(spot => (
-              <Link
-                key={spot.label}
-                href={spot.label === 'Forums' ? `/forums?gen=${active}` : spot.href}
-                aria-label={spot.label}
-                onMouseEnter={() => setHovered(lastHoveredGenRef.current)}
-                onMouseLeave={() => setHovered(null)}
-                className="absolute pointer-events-auto rounded-md border-2 border-transparent transition-all duration-300 hover:border-amber-200/90 hover:shadow-[0_0_20px_6px_rgba(255,215,140,0.55)] hover:backdrop-brightness-125"
-                style={{
-                  left: `${spot.left}%`,
-                  top: `${spot.top}%`,
-                  width: `${spot.width}%`,
-                  height: `${spot.height}%`,
-                }}
-              />
-            ))
-          )}
+        <div className="absolute inset-0 z-20 pointer-events-none" style={{ containerType: 'size' }}>
+          <div style={coverFrameStyle(isMobile ? PLATE_WALL_SIZE : LIVE_BG_SIZE)}>
+            {isMobile ? (
+              PLATE_WALL_PLATES.map((box, i) => {
+                const link = PLATE_LINKS[i]
+                const glowColor = GEN_COLORS[active].text
+                return (
+                  <Link
+                    key={link.label}
+                    href={link.label === 'Forums' ? `/forums?gen=${active}` : link.href}
+                    aria-label={link.label}
+                    className="absolute pointer-events-auto rounded-md border-2 border-transparent transition-all duration-300"
+                    style={plateStyle(box, PLATE_WALL_SIZE, PLATE_PAD)}
+                    onMouseEnter={e => {
+                      ;(e.currentTarget as HTMLElement).style.borderColor = glowColor
+                      ;(e.currentTarget as HTMLElement).style.boxShadow = `0 0 20px 6px ${glowColor}55`
+                    }}
+                    onMouseLeave={e => {
+                      ;(e.currentTarget as HTMLElement).style.borderColor = 'transparent'
+                      ;(e.currentTarget as HTMLElement).style.boxShadow = 'none'
+                    }}
+                  />
+                )
+              })
+            ) : (
+              GENERATION_PLATES[active].map((box, i) => {
+                const link = PLATE_LINKS[i]
+                return (
+                  <Link
+                    key={link.label}
+                    href={link.label === 'Forums' ? `/forums?gen=${active}` : link.href}
+                    aria-label={link.label}
+                    onMouseEnter={() => setHovered(lastHoveredGenRef.current)}
+                    onMouseLeave={() => setHovered(null)}
+                    className="absolute pointer-events-auto rounded-md border-2 border-transparent transition-all duration-300 hover:border-amber-200/90 hover:shadow-[0_0_20px_6px_rgba(255,215,140,0.55)] hover:backdrop-brightness-125"
+                    style={plateStyle(box, LIVE_BG_SIZE, PLATE_PAD)}
+                  />
+                )
+              })
+            )}
+          </div>
         </div>
       )}
 
